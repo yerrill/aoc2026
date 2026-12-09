@@ -1,9 +1,9 @@
 use std::fs::read_to_string;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Rule {
-    Abs(String, i32, i32),
-    Rel(String, i32, i32, String),
+    Abs(String, f64, f64),
+    Rel(String, f64, f64, String),
     Bet(String, String, String),
 }
 
@@ -57,11 +57,12 @@ impl Rules {
 
 fn between_middle(key: &String, end_1: &Rule, end_2: &Rule) -> Option<Rule> {
     if let (Rule::Abs(_, x1, y1), Rule::Abs(_, x2, y2)) = (end_1, end_2) {
-        if (x1 + x2) % 2 == 0 && (y1 + y2) % 2 == 0 {
-            Some(Rule::Abs(key.clone(), (x1 + x2) / 2, (y1 + y2) / 2))
-        } else {
-            None
-        }
+        // if (x1 + x2) % 2 == 0 && (y1 + y2) % 2 == 0 {
+        //     Some(Rule::Abs(key.clone(), (x1 + x2) / 2, (y1 + y2) / 2))
+        // } else {
+        //     None
+        // }
+        Some(Rule::Abs(key.clone(), (x1 + x2) / 2.0, (y1 + y2) / 2.0))
     } else {
         panic!("Shouldnt get here");
     }
@@ -69,14 +70,15 @@ fn between_middle(key: &String, end_1: &Rule, end_2: &Rule) -> Option<Rule> {
 
 fn between_end(key: &String, end: &Rule, mid: &Rule) -> Option<Rule> {
     if let (Rule::Abs(_, xm, ym), Rule::Abs(_, xe, ye)) = (mid, end) {
-        let x = 2 * xm - xe;
-        let y = 2 * ym - ye;
+        let x = 2.0 * xm - xe;
+        let y = 2.0 * ym - ye;
 
-        if x % 2 == 0 && x % 2 == 0 {
-            Some(Rule::Abs(key.clone(), x, y))
-        } else {
-            None
-        }
+        // if x % 2 == 0 && x % 2 == 0 {
+        //     Some(Rule::Abs(key.clone(), x, y))
+        // } else {
+        //     None
+        // }
+        Some(Rule::Abs(key.clone(), x, y))
     } else {
         panic!("Shouldnt get here");
     }
