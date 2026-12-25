@@ -1,446 +1,519 @@
 use std::collections::{HashSet, VecDeque};
 use std::fs::read_to_string;
 
-const POINT: [char; 6] = ['|', '-', 'F', '7', 'L', 'J'];
+const DIRECTIONS: [(isize, isize); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
 
-const DIRS: [((isize, isize), (isize, isize)); 6] = [
-    ((-1, 0), (1, 0)),
-    ((0, -1), (0, 1)),
-    ((0, 1), (1, 0)),
-    ((0, -1), (1, 0)),
-    ((0, 1), (-1, 0)),
-    ((0, -1), (-1, 0)),
-];
+const BASE_COST: [(char, usize); 6] =
+    [('|', 2), ('-', 3), ('F', 5), ('7', 7), ('L', 11), ('J', 13)];
 
-const COST: [usize; 6] = [2, 3, 5, 7, 11, 13];
-
-fn add(p: usize, d: isize) -> Option<usize> {
-    let i: isize = p.try_into().ok()?;
-    (i + d).try_into().ok()
+/// Returns whether `ch` has an edge in `direction`.
+///
+/// Direction indices are ordered as up, right, down, left. The inverse
+/// direction is always `direction ^ 2`, which keeps reciprocal connectivity
+/// checks simple without a separate lookup table.
+fn connects(ch: char, direction: usize) -> bool {
+    matches!(
+        (ch, direction),
+        ('|', 0)
+            | ('|', 2)
+            | ('-', 1)
+            | ('-', 3)
+            | ('F', 1)
+            | ('F', 2)
+            | ('7', 2)
+            | ('7', 3)
+            | ('L', 0)
+            | ('L', 1)
+            | ('J', 0)
+            | ('J', 3)
+    )
 }
 
-fn add_point(p: (usize, usize), d: (isize, isize)) -> Option<(usize, usize)> {
-    Some((add(p.0, d.0)?, add(p.1, d.1)?))
+/// Returns whether `ch` is one of the six known trace tile types.
+fn is_trace(ch: char) -> bool {
+    BASE_COST.iter().any(|&(trace, _)| trace == ch)
 }
 
-/// Does the shape `ch` connect in direction `dir`?
-fn connects_from(ch: char, dir: (isize, isize)) -> bool {
-    let i = POINT.iter().position(|c| *c == ch).unwrap();
-    DIRS[i].0 == dir || DIRS[i].1 == dir
-}
-
-/// The char in the direction to connect also connects back
-fn can_connect(dir: (isize, isize), ch: char) -> bool {
-    if ch == '#' {
-        return false;
-    }
-    if ch == '.' {
-        return true;
-    }
-    connects_from(ch, (-dir.0, -dir.1))
-}
-
-fn get_char(grid: &Vec<Vec<char>>, p: (usize, usize)) -> Option<char> {
-    Some(*grid.get(p.0).and_then(|r| r.get(p.1))?)
-}
-
-fn get_chars(grid: &Vec<Vec<char>>, p: (usize, usize), i: usize) -> Option<(char, char)> {
-    let (d1, d2) = DIRS[i];
-    let p1 = add_point(p, d1)?;
-    let p2 = add_point(p, d2)?;
-    Some((get_char(grid, p1)?, get_char(grid, p2)?))
-}
-
-/// Given surrounding tiles, a tile must be filled
-fn try_tile_must(grid: &Vec<Vec<char>>, p: (usize, usize), i: usize) -> bool {
-    let (d1, d2) = DIRS[i];
-    let Some((c1, c2)) = get_chars(grid, p, i) else {
-        return false;
-    };
-    let both_filled = POINT.contains(&c1) && POINT.contains(&c2);
-    both_filled && can_connect(d1, c1) && can_connect(d2, c2)
-}
-
-/// A tile could be of this value
-fn try_tile_option(grid: &Vec<Vec<char>>, p: (usize, usize), i: usize) -> bool {
-    let (d1, d2) = DIRS[i];
-    let Some((c1, c2)) = get_chars(grid, p, i) else {
-        return false;
-    };
-    let b1 = c1 == '.' || can_connect(d1, c1);
-    let b2 = c2 == '.' || can_connect(d2, c2);
-    b1 && b2
-}
-
-fn get_tile_options(grid: &Vec<Vec<char>>, p: (usize, usize)) -> Vec<char> {
-    POINT
+/// Returns the base print cost for a trace, or [`None`] for other tiles.
+fn base_cost(ch: char) -> Option<usize> {
+    BASE_COST
         .iter()
-        .copied()
-        .enumerate()
-        .filter(|(i, _)| try_tile_option(grid, p, *i))
-        .map(|(_, c)| c)
-        .collect()
+        .find(|&&(trace, _)| trace == ch)
+        .map(|&(_, cost)| cost)
 }
 
-enum ResolveStatus {
-    Resolved(char),
-    Open,
-    Contradiction,
+/// Converts two sorted direction indices into the corresponding trace shape.
+///
+/// Candidate generation always passes `(first, second)` with `first < second`,
+/// so `shape` does not need to normalize its inputs.
+fn shape(first: usize, second: usize) -> Option<char> {
+    match (first, second) {
+        (0, 2) => Some('|'),
+        (1, 3) => Some('-'),
+        (1, 2) => Some('F'),
+        (2, 3) => Some('7'),
+        (0, 1) => Some('L'),
+        (0, 3) => Some('J'),
+        _ => None,
+    }
 }
 
-fn resolve_tile(grid: &Vec<Vec<char>>, p: (usize, usize)) -> ResolveStatus {
-    assert!(grid[p.0][p.1] == '.');
+/// Returns whether a signed grid coordinate lies inside the rectangular board.
+fn in_bounds(grid: &[Vec<char>], row: isize, col: isize) -> bool {
+    row >= 0 && col >= 0 && row < grid.len() as isize && col < grid[0].len() as isize
+}
 
-    let mut must = POINT
+/// Returns all in-bounds neighbors, including obstructions and known traces.
+fn neighbors(grid: &[Vec<char>], row: usize, col: usize) -> Vec<(usize, usize)> {
+    DIRECTIONS
         .iter()
-        .copied()
-        .enumerate()
-        .filter(|(i, _)| try_tile_must(grid, p, *i))
-        .map(|(_, c)| c);
-
-    let first = must.next();
-
-    if must.next().is_some() {
-        return ResolveStatus::Contradiction;
-    }
-
-    if let Some(c) = first {
-        return ResolveStatus::Resolved(c);
-    }
-
-    let options = get_tile_options(grid, p);
-
-    match options.len() {
-        0 => ResolveStatus::Contradiction,
-        1 => ResolveStatus::Resolved(options[0]),
-        _ => ResolveStatus::Open,
-    }
-}
-
-fn get_damaged(grid: &Vec<Vec<char>>) -> HashSet<(usize, usize)> {
-    grid.iter()
-        .enumerate()
-        .flat_map(|(i, r)| {
-            r.iter()
-                .enumerate()
-                .filter(|(_, c)| **c == '.')
-                .map(|(j, _)| (i, j))
-                .collect::<Vec<_>>()
+        .filter_map(|&(row_delta, col_delta)| {
+            let next_row = row as isize + row_delta;
+            let next_col = col as isize + col_delta;
+            in_bounds(grid, next_row, next_col).then_some((next_row as usize, next_col as usize))
         })
         .collect()
 }
 
-fn rollback(grid: &mut Vec<Vec<char>>, changed: &mut HashSet<(usize, usize)>) {
-    for p in changed.iter() {
-        grid[p.0][p.1] = '.';
+/// Classifies an unknown tile's four possible edges.
+///
+/// `required` edges face known traces that point back at this tile, so the
+/// solution shape must include them. `possible` edges are still available:
+/// each either faces a compatible known trace or another unknown. Boundary,
+/// obstruction, and mismatched edges are neither. This split drives both
+/// propagation and candidate enumeration.
+fn connection_state(grid: &[Vec<char>], row: usize, col: usize) -> (Vec<usize>, Vec<usize>) {
+    let mut required = Vec::new();
+    let mut possible = Vec::new();
+
+    for (direction, &(row_delta, col_delta)) in DIRECTIONS.iter().enumerate() {
+        let next_row = row as isize + row_delta;
+        let next_col = col as isize + col_delta;
+        if !in_bounds(grid, next_row, next_col) {
+            continue;
+        }
+        let next = grid[next_row as usize][next_col as usize];
+        match next {
+            '#' => {}
+            '.' => possible.push(direction),
+            ch if connects(ch, direction ^ 2) => {
+                required.push(direction);
+                possible.push(direction);
+            }
+            _ => {}
+        }
     }
+
+    (required, possible)
 }
 
-/// Propagate deductions. Returns false on contradiction (grid restored).
-/// Everything written is recorded in `changed` so callers can undo it.
-fn fill_traces(
-    grid: &mut Vec<Vec<char>>,
-    starting: HashSet<(usize, usize)>,
-    changed: &mut HashSet<(usize, usize)>,
-) -> bool {
-    let mut damaged: HashSet<(usize, usize)> = starting
-        .into_iter()
-        .filter(|p| grid[p.0][p.1] == '.')
-        .collect();
-    let mut resolved: HashSet<(usize, usize)> = HashSet::new();
+/// Lists every shape an unknown tile could currently take.
+///
+/// A candidate must use two possible edges and include every required edge.
+/// No candidates means this state is contradictory; one candidate means the
+/// tile is forced.
+fn tile_candidates(grid: &[Vec<char>], row: usize, col: usize) -> Vec<char> {
+    let (required, possible) = connection_state(grid, row, col);
+    let mut candidates = Vec::new();
 
-    loop {
-        let to_update: Vec<((usize, usize), ResolveStatus)> = damaged
-            .iter()
-            .map(|p| (*p, resolve_tile(grid, *p)))
-            .collect();
+    if required.len() > 2 {
+        return candidates;
+    }
 
-        let mut progressed = false;
-
-        for (p, r) in &to_update {
-            match r {
-                ResolveStatus::Resolved(c) => {
-                    grid[p.0][p.1] = *c;
-                    changed.insert(*p);
-                    resolved.insert(*p);
-                    progressed = true;
-                }
-                ResolveStatus::Open => {}
-                ResolveStatus::Contradiction => {
-                    rollback(grid, changed);
-                    return false;
-                }
+    for first in 0..4 {
+        for second in (first + 1)..4 {
+            if !possible.contains(&first) || !possible.contains(&second) {
+                continue;
+            }
+            if required
+                .iter()
+                .any(|direction| *direction != first && *direction != second)
+            {
+                continue;
+            }
+            if let Some(ch) = shape(first, second) {
+                candidates.push(ch);
             }
         }
+    }
 
-        if !progressed {
-            break;
+    candidates
+}
+
+/// Propagates forced placements outward from `start`, recording every change.
+///
+/// After a tile is set, its neighbors are re-enqueued because a previously
+/// ambiguous neighbor may now be forced. The queue includes `start` itself,
+/// which matters when the caller directly assigned that tile. Callers must
+/// call [`undo`] if this returns `false`.
+fn propagate_from(
+    grid: &mut [Vec<char>],
+    start: (usize, usize),
+    changed: &mut Vec<(usize, usize)>,
+) -> bool {
+    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
+    queue.push_back(start);
+    queue.extend(neighbors(grid, start.0, start.1));
+
+    while let Some((row, col)) = queue.pop_front() {
+        if grid[row][col] != '.' {
+            continue;
         }
-        damaged.retain(|p| !resolved.contains(p));
+
+        let candidates = tile_candidates(grid, row, col);
+        let Some(candidate) = candidates.first().copied() else {
+            return false;
+        };
+        if candidates.len() > 1 {
+            continue;
+        }
+
+        grid[row][col] = candidate;
+        changed.push((row, col));
+        queue.extend(neighbors(grid, row, col));
     }
 
     true
 }
 
-/// True if the resolved traces contain a fully closed component.
-/// A component with any open end (pointing at a '.') is still in play.
-fn has_closed_cycle(grid: &Vec<Vec<char>>) -> bool {
-    let is_trace = |c: char| POINT.contains(&c);
-    let mut seen: HashSet<(usize, usize)> = HashSet::new();
-
-    for i in 0..grid.len() {
-        for j in 0..grid[i].len() {
-            if !is_trace(grid[i][j]) || seen.contains(&(i, j)) {
-                continue;
-            }
-
-            let mut q = VecDeque::new();
-            q.push_back((i, j));
-            seen.insert((i, j));
-            let mut open = false;
-
-            while let Some(p) = q.pop_front() {
-                let ci = POINT.iter().position(|c| *c == grid[p.0][p.1]).unwrap();
-                for d in [DIRS[ci].0, DIRS[ci].1] {
-                    match add_point(p, d).and_then(|np| get_char(grid, np).map(|c| (np, c))) {
-                        Some((np, c)) if is_trace(c) => {
-                            if seen.insert(np) {
-                                q.push_back(np);
-                            }
-                        }
-                        Some((_, '.')) => open = true,
-                        _ => {}
-                    }
-                }
-            }
-
-            if !open {
-                return true;
-            }
-        }
+/// Restores every tile changed during propagation to the damaged `.` state.
+///
+/// Each tile appears at most once in `changed`, so restoration does not need
+/// to preserve the insertion order.
+fn undo(grid: &mut [Vec<char>], changed: &[(usize, usize)]) {
+    for &(row, col) in changed {
+        grid[row][col] = '.';
     }
-    false
 }
 
-/// All trace tiles form exactly one connected component
-/// (they are cycles by construction, so one component == one circuit).
-fn is_single_circuit(grid: &Vec<Vec<char>>) -> bool {
-    let start = (0..grid.len())
-        .flat_map(|i| (0..grid[i].len()).map(move |j| (i, j)))
-        .find(|&p| POINT.contains(&grid[p.0][p.1]));
-
-    let Some(start) = start else { return false };
-
-    let total: usize = grid.iter().flatten().filter(|c| POINT.contains(c)).count();
-
-    let mut seen = HashSet::new();
-    let mut q = VecDeque::new();
-    q.push_back(start);
-    seen.insert(start);
-
-    while let Some(p) = q.pop_front() {
-        let ci = POINT.iter().position(|c| *c == grid[p.0][p.1]).unwrap();
-        for d in [DIRS[ci].0, DIRS[ci].1] {
-            if let Some(np) = add_point(p, d) {
-                let c = grid[np.0][np.1];
-                if POINT.contains(&c) && connects_from(grid[p.0][p.1], d) && seen.insert(np) {
-                    q.push_back(np);
-                }
-            }
-        }
-    }
-
-    seen.len() == total
+/// Counts every tile that must ultimately belong to the circuit.
+///
+/// Obstructions are excluded. Damaged traces are included because Part 2
+/// requires every one of them to be repaired.
+fn expected_length(grid: &[Vec<char>]) -> usize {
+    grid.iter().flatten().filter(|&&ch| ch != '#').count()
 }
 
-fn flood_fill(
-    grid: &Vec<Vec<char>>,
-    start: (usize, usize),
-    seen: &mut HashSet<(usize, usize)>,
-) -> HashSet<(usize, usize)> {
-    const CARDINAL: [(isize, isize); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
-
-    let mut group: HashSet<(usize, usize)> = HashSet::new();
-    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
-
-    queue.push_back(start);
-
-    while let Some(p) = queue.pop_front() {
-        seen.insert(p);
-        group.insert(p);
-
-        for dp in CARDINAL {
-            let Some(np) = add_point(p, dp) else { continue };
-            let Some(c) = get_char(grid, np) else {
-                continue;
-            };
-
-            if c != '.' || seen.contains(&np) {
-                continue;
-            }
-            queue.push_back(np);
-        }
-    }
-
-    group
+/// The result of following one trace path through the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathStatus {
+    /// The path reached an unfinished tile before closing.
+    Unknown,
+    /// The path hit an invalid connection, boundary, or an already-seen tile.
+    Invalid,
+    /// The path closed at its starting tile after covering this many tiles.
+    Closed(usize),
 }
 
-fn make_groups(grid: &Vec<Vec<char>>) -> Vec<HashSet<(usize, usize)>> {
-    let mut groups: Vec<HashSet<(usize, usize)>> = Vec::new();
-    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+/// Follows one direction along a pipe path until it closes or becomes invalid.
+///
+/// Since trace paths contain no junctions, following each pipe's current
+/// outgoing edge is enough to trace the entire circuit.
+fn walk_path(grid: &[Vec<char>], start: (usize, usize)) -> PathStatus {
+    let Some(mut direction) = (0..4).find(|&direction| connects(grid[start.0][start.1], direction))
+    else {
+        return PathStatus::Invalid;
+    };
+    let mut current = start;
+    let mut visited = HashSet::from([start]);
+    let mut length = 1;
 
-    for i in 0..grid.len() {
-        for j in 0..grid[i].len() {
-            if grid[i][j] != '.' || seen.contains(&(i, j)) {
-                continue;
-            }
-            groups.push(flood_fill(grid, (i, j), &mut seen));
+    loop {
+        let (row_delta, col_delta) = DIRECTIONS[direction];
+        let next_row = current.0 as isize + row_delta;
+        let next_col = current.1 as isize + col_delta;
+        if !in_bounds(grid, next_row, next_col) {
+            return PathStatus::Invalid;
         }
-    }
+        current = (next_row as usize, next_col as usize);
 
-    groups
+        if current == start {
+            if !connects(grid[start.0][start.1], direction ^ 2) {
+                return PathStatus::Invalid;
+            }
+            return PathStatus::Closed(length);
+        }
+
+        let ch = grid[current.0][current.1];
+        if ch == '.' {
+            return PathStatus::Unknown;
+        }
+        if !is_trace(ch) || !connects(ch, direction ^ 2) {
+            return PathStatus::Invalid;
+        }
+        if !visited.insert(current) {
+            return PathStatus::Invalid;
+        }
+        length += 1;
+
+        let Some(exit) = (0..4).find(|&next| connects(ch, next) && next != direction ^ 2) else {
+            return PathStatus::Invalid;
+        };
+        direction = exit;
+    }
 }
 
-/// Enumerate every valid completion of this group, rejecting any that
-/// closes a cycle while damaged tiles remain elsewhere on the board.
-fn enumerate_group(
-    grid: &mut Vec<Vec<char>>,
-    group: &HashSet<(usize, usize)>,
-    solved: &mut Vec<Vec<(usize, usize, char)>>,
-) {
-    let unresolved: Vec<(usize, usize)> = group
+/// Returns whether a propagation result contains a loop that cannot be final.
+///
+/// Every changed tile contains a known trace, so a newly closed loop includes
+/// at least one of them. A closed loop shorter than `expected` necessarily
+/// excludes another trace tile, making the branch impossible. Invalid paths
+/// are rejected as well.
+fn creates_bad_loop(grid: &[Vec<char>], changed: &[(usize, usize)], expected: usize) -> bool {
+    changed
         .iter()
-        .copied()
-        .filter(|p| grid[p.0][p.1] == '.')
+        .any(|&(row, col)| match walk_path(grid, (row, col)) {
+            PathStatus::Unknown => false,
+            PathStatus::Invalid => true,
+            PathStatus::Closed(length) => length < expected,
+        })
+}
+
+/// Validates every known trace's reciprocal connections.
+///
+/// Each trace edge must land in bounds on another trace that points back.
+/// This catches dangling edges before [`walk_path`] classifies a full board.
+fn all_connections_valid(grid: &[Vec<char>]) -> bool {
+    for (row, cells) in grid.iter().enumerate() {
+        for (col, &ch) in cells.iter().enumerate() {
+            if ch == '.' || !is_trace(ch) {
+                continue;
+            }
+            for (direction, &(row_delta, col_delta)) in DIRECTIONS.iter().enumerate() {
+                if !connects(ch, direction) {
+                    continue;
+                }
+                let next_row = row as isize + row_delta;
+                let next_col = col as isize + col_delta;
+                if !in_bounds(grid, next_row, next_col) {
+                    return false;
+                }
+                let next = grid[next_row as usize][next_col as usize];
+                if next == '#' || !connects(next, direction ^ 2) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Returns whether the completed board is exactly one giant closed circuit.
+fn is_complete_circuit(grid: &[Vec<char>]) -> bool {
+    if grid.iter().flatten().any(|&ch| ch == '.') || !all_connections_valid(grid) {
+        return false;
+    }
+
+    let Some(start) = (0..grid.len())
+        .flat_map(|row| (0..grid[row].len()).map(move |col| (row, col)))
+        .find(|&(row, col)| is_trace(grid[row][col]))
+    else {
+        return false;
+    };
+
+    matches!(walk_path(grid, start), PathStatus::Closed(length) if length == expected_length(grid))
+}
+
+/// Applies Part 1's initial wave of forced deductions.
+///
+/// Starts are collected first because propagation can fill several unknowns
+/// from any one start. Rechecking whether a queued start is still `.` avoids
+/// duplicate writes and an inflated fill count.
+fn initial_forced_moves(grid: &mut [Vec<char>]) -> Option<usize> {
+    let mut total = 0;
+    let starts: Vec<(usize, usize)> = (0..grid.len())
+        .flat_map(|row| (0..grid[row].len()).map(move |col| (row, col)))
+        .filter(|&(row, col)| grid[row][col] == '.')
         .collect();
 
-    if unresolved.is_empty() {
-        if has_closed_cycle(grid) && !get_damaged(grid).is_empty() {
-            return; // closed a loop while other groups are still open — dead
+    for start in starts {
+        if grid[start.0][start.1] != '.' {
+            continue;
         }
-        solved.push(group.iter().map(|&p| (p.0, p.1, grid[p.0][p.1])).collect());
-        return;
+        let mut changed = Vec::new();
+        if !propagate_from(grid, start, &mut changed) {
+            undo(grid, &changed);
+            return None;
+        }
+        total += changed.len();
     }
 
-    // guess the most-constrained tile first
-    let p = *unresolved
-        .iter()
-        .min_by_key(|p| get_tile_options(grid, **p).len())
-        .unwrap();
-
-    let mut changed: HashSet<(usize, usize)> = HashSet::new();
-
-    for o in get_tile_options(grid, p) {
-        grid[p.0][p.1] = o;
-        changed.insert(p);
-
-        let mut check_set: HashSet<_> = unresolved.iter().copied().collect();
-        check_set.remove(&p);
-
-        if fill_traces(grid, check_set, &mut changed) {
-            enumerate_group(grid, group, solved);
-        }
-
-        rollback(grid, &mut changed);
-        changed.clear();
-    }
+    Some(total)
 }
 
-/// Pick one solution per group; the final combination must be a single circuit.
-fn combine(
-    grid: &mut Vec<Vec<char>>,
-    solutions: &[Vec<Vec<(usize, usize, char)>>],
-    gi: usize,
-) -> bool {
-    if gi == solutions.len() {
-        return is_single_circuit(grid);
-    }
-    for sol in &solutions[gi] {
-        for &(i, j, c) in sol {
-            grid[i][j] = c;
+/// Repeatedly fixes damaged tiles with only one locally viable hypothesis.
+///
+/// For each damaged tile, this temporarily tries every candidate shape. A
+/// candidate survives only if forced propagation succeeds and does not close
+/// a too-small loop. If exactly one candidate survives, it is installed and
+/// propagated; if none do, the current state is contradictory.
+///
+/// Each pass either changes the board or terminates early. The `rounds` cap
+/// is therefore a pragmatic fixed-point limit; in practice, these deductions
+/// reduce the remaining work enough for efficient backtracking.
+fn deduce_unique_tiles(
+    grid: &mut [Vec<char>],
+    expected: usize,
+    rounds: usize,
+) -> Option<(usize, usize)> {
+    let mut total_deduced = 0;
+    let mut total_propagated = 0;
+
+    for _ in 0..rounds {
+        let mut progressed = false;
+        let starts: Vec<(usize, usize)> = (0..grid.len())
+            .flat_map(|row| (0..grid[row].len()).map(move |col| (row, col)))
+            .filter(|&(row, col)| grid[row][col] == '.')
+            .collect();
+
+        for start in starts {
+            if grid[start.0][start.1] != '.' {
+                continue;
+            }
+
+            let mut survivors = Vec::new();
+            for candidate in tile_candidates(grid, start.0, start.1) {
+                let mut changed = vec![start];
+                grid[start.0][start.1] = candidate;
+                let propagated = propagate_from(grid, start, &mut changed);
+                if propagated && !creates_bad_loop(grid, &changed, expected) {
+                    survivors.push(candidate);
+                }
+                undo(grid, &changed);
+            }
+
+            if survivors.is_empty() {
+                return None;
+            }
+            if survivors.len() == 1 {
+                grid[start.0][start.1] = survivors[0];
+                let mut changed = Vec::new();
+                let propagated = propagate_from(grid, start, &mut changed);
+                total_deduced += 1;
+                total_propagated += changed.len();
+                if !propagated {
+                    undo(grid, &changed);
+                    return None;
+                }
+                progressed = true;
+            }
         }
 
-        // prune: this combination closed a loop before the board was done
-        let dead =
-            gi + 1 < solutions.len() && has_closed_cycle(grid) && !get_damaged(grid).is_empty();
+        let mut propagated_by_wave = Vec::new();
+        let waves: Vec<(usize, usize)> = (0..grid.len())
+            .flat_map(|row| (0..grid[row].len()).map(move |col| (row, col)))
+            .filter(|&(row, col)| grid[row][col] == '.')
+            .collect();
+        for start in waves {
+            if grid[start.0][start.1] != '.' {
+                continue;
+            }
+            let mut changed = Vec::new();
+            if !propagate_from(grid, start, &mut changed) {
+                undo(grid, &changed);
+                return None;
+            }
+            if !changed.is_empty() {
+                progressed = true;
+            }
+            propagated_by_wave.extend(changed);
+        }
+        total_propagated += propagated_by_wave.len();
 
-        if !dead && combine(grid, solutions, gi + 1) {
+        if !progressed {
+            break;
+        }
+    }
+
+    Some((total_deduced, total_propagated))
+}
+
+/// Recursively backtracks over the most constrained remaining damaged tile.
+///
+/// Choosing a tile with the fewest candidates keeps the search narrow. Every
+/// assignment triggers propagation and loop pruning; failed branches are
+/// fully reverted through [`undo`].
+fn search(grid: &mut [Vec<char>], expected: usize) -> bool {
+    let Some((row, col)) = (0..grid.len())
+        .flat_map(|row| (0..grid[row].len()).map(move |col| (row, col)))
+        .filter(|&(row, col)| grid[row][col] == '.')
+        .min_by_key(|&(row, col)| tile_candidates(grid, row, col).len())
+    else {
+        return is_complete_circuit(grid);
+    };
+
+    let candidates = tile_candidates(grid, row, col);
+    if candidates.is_empty() {
+        return false;
+    }
+
+    for candidate in candidates {
+        let mut changed = vec![(row, col)];
+        grid[row][col] = candidate;
+        if !propagate_from(grid, (row, col), &mut changed) {
+            undo(grid, &changed);
+            continue;
+        }
+        if !creates_bad_loop(grid, &changed, expected) && search(grid, expected) {
             return true;
         }
-
-        for &(i, j, _) in sol {
-            grid[i][j] = '.';
-        }
+        undo(grid, &changed);
     }
+
     false
 }
 
-fn cost(grid: &Vec<Vec<char>>) -> usize {
-    let mut total = 0;
-    for (i, r) in grid.iter().enumerate() {
-        for (j, c) in r.iter().enumerate() {
-            if let Some(k) = POINT.iter().position(|ch| ch == c) {
-                total += COST[k] * (1 + i + 1000 * j);
-            }
-        }
-    }
-    total
+/// Parses the rectangular puzzle input into a mutable character grid.
+fn parse(input: &str) -> Vec<Vec<char>> {
+    input
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.chars().collect())
+        .collect()
 }
 
-fn prnt(grid: &Vec<Vec<char>>) {
-    let mut s = String::new();
-    for r in grid {
-        for c in r {
-            s.push(*c);
-        }
-        s.push('\n');
+/// Sums print costs for known traces, including tile position factors.
+///
+/// The story's position factor is `1 + row + 1000 * column`. Obstructions and
+/// damaged traces contribute zero, matching Part 1's scoring rule.
+fn print_cost(grid: &[Vec<char>]) -> usize {
+    grid.iter()
+        .enumerate()
+        .flat_map(|(row, cells)| {
+            cells.iter().enumerate().map(move |(col, &ch)| {
+                base_cost(ch).map_or(0, |cost| cost * (1 + row + 1000 * col))
+            })
+        })
+        .sum()
+}
+
+/// Solves one board and returns fill count, Part 1 cost, and optional Part 2 cost.
+///
+/// Part 1 is scored immediately after initial forced moves, before installing
+/// the stronger hypotheses used by Part 2.
+fn solve(input: &str) -> (usize, usize, Option<usize>) {
+    let mut grid = parse(input);
+    let Some(filled) = initial_forced_moves(&mut grid) else {
+        return (0, 0, None);
+    };
+    let part1 = print_cost(&grid);
+    let expected = expected_length(&grid);
+    if deduce_unique_tiles(&mut grid, expected, 30).is_none() {
+        return (filled, part1, None);
     }
-    print!("{}", s);
+    if search(&mut grid, expected) {
+        return (filled, part1, Some(print_cost(&grid)));
+    }
+    (filled, part1, None)
 }
 
 fn main() {
-    let input = "
-..........
-.|.F..|...
-..|....-..
-...L.F-..J
-L...#...-.
-.....-...|
-..7#L..|..
-|.........
-..||..-.-.
-..........
-";
-    let input = read_to_string("../input/day09.txt").unwrap();
-
-    let mut grid: Vec<Vec<char>> = input
-        .split('\n')
-        .filter(|l| !l.is_empty())
-        .map(|l| l.chars().collect())
-        .collect();
-
-    // Part 1: pure constraint propagation
-    let damaged = get_damaged(&grid);
-    fill_traces(&mut grid, damaged, &mut HashSet::new());
-    prnt(&grid);
-    println!("Part 1: {}", cost(&grid));
-
-    // Part 2: enumerate each group, then combine
-    let groups = make_groups(&grid);
-
-    let mut group_solutions: Vec<Vec<Vec<(usize, usize, char)>>> = Vec::new();
-    for g in &groups {
-        let mut solved = Vec::new();
-        enumerate_group(&mut grid, g, &mut solved);
-        println!("group of {} tiles -> {} solutions", g.len(), solved.len());
-        group_solutions.push(solved);
+    let input = read_to_string("input.txt").unwrap();
+    let (filled, part1, part2) = solve(&input);
+    println!("Filled {filled} damaged traces");
+    println!("Part 1: {part1}");
+    match part2 {
+        Some(answer) => println!("Part 2: {answer}"),
+        None => println!("Part 2: no solution found"),
     }
-
-    if !combine(&mut grid, &group_solutions, 0) {
-        println!("NO SOLUTION FOUND");
-        return;
-    }
-
-    prnt(&grid);
-    println!("Part 2: {}", cost(&grid));
 }
