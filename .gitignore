@@ -3,3 +3,5 @@ __pycache__
 target/
 Cargo.lock
 input.txt
+desc.txt
+exempt*
