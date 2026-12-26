@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs::read_to_string;
 mod minheap;
-use minheap::{MinHeap, State};
+use minheap::MinHeap;
 
 const DIRS: [(isize, isize); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
 const BLOCKED: char = '#';
@@ -49,12 +49,12 @@ impl Board {
         self.0.get(p.0).and_then(|l| l.get(p.1)).copied()
     }
 
-    fn get_all_robots(&self) -> Vec<(usize, usize)> {
+    fn get_all(&self, condition: char) -> Vec<(usize, usize)> {
         let mut result = Vec::new();
 
         for (i, r) in self.0.iter().enumerate() {
             for (j, c) in r.iter().enumerate() {
-                if *c == ROBOT {
+                if *c == condition {
                     result.push((i, j));
                 }
             }
@@ -64,19 +64,12 @@ impl Board {
     }
 
     fn distance_to_shelter(&self, p: (usize, usize)) -> Option<usize> {
-        let mut heap: MinHeap<State<((usize, usize), char)>> = MinHeap::default();
+        let mut heap: MinHeap<((usize, usize), char)> = MinHeap::default();
         let mut seen: HashSet<(usize, usize)> = HashSet::default();
 
-        heap.push(State {
-            cost: 0,
-            value: (p, ROBOT),
-        });
+        heap.push(0, (p, ROBOT));
 
-        while let Some(State {
-            cost,
-            value: (v, ch),
-        }) = heap.pop()
-        {
+        while let Some((cost, (v, ch))) = heap.pop() {
             if ch == SHELTER {
                 return Some(cost);
             }
@@ -87,10 +80,7 @@ impl Board {
                 };
 
                 if new_ch != BLOCKED && !seen.contains(&new_p) {
-                    heap.push(State {
-                        cost: cost + 1,
-                        value: (new_p, new_ch),
-                    })
+                    heap.push(cost + 1, (new_p, new_ch));
                 }
             }
 
@@ -100,54 +90,123 @@ impl Board {
         None
     }
 
-    fn parallel_to_shelter(&self, p: Vec<(usize, usize)>) -> Option<usize> {
-        fn heap_to_set(h: &Vec<((usize, usize), char)>) -> Vec<(usize, usize)> {
-            h.iter().map(|&(p, _)| p).collect()
+    fn distance_map(&self) -> Vec<Vec<usize>> {
+        let shelters = self.get_all(SHELTER);
+
+        let mut distances: Vec<Vec<usize>> = self
+            .0
+            .iter()
+            .map(|l| l.iter().map(|_| usize::MAX).collect())
+            .collect();
+
+        for shelter in shelters {
+            let mut heap: MinHeap<(usize, usize)> = MinHeap::default();
+
+            heap.push(0, shelter);
+
+            while let Some((priority, point)) = heap.pop() {
+                distances[point.0][point.1] = priority;
+
+                for d in DIRS {
+                    let Some((new_point, ch)) = self.add_point(point, d) else {
+                        continue;
+                    };
+
+                    if ch == BLOCKED {
+                        continue;
+                    }
+
+                    // if priority < distances[value.0][value.1] && self.0[value.0][value.1] != BLOCKED {
+                    // }
+                    if priority + 1 < distances[new_point.0][new_point.1] {
+                        heap.push(priority + 1, new_point);
+                    }
+                }
+            }
         }
 
-        let mut heap: MinHeap<State<Vec<((usize, usize), char)>>> = MinHeap::default();
+        distances
+    }
+
+    fn parallel_to_shelter(&self, p: Vec<(usize, usize)>) -> Option<usize> {
+        struct State {
+            pub moves: usize,
+            pub robots: Vec<((usize, usize), char)>,
+        }
+
+        let distances = self.distance_map();
+
+        let priority_heuristic = |state: &State| -> usize {
+            state.moves
+                + (state
+                    .robots
+                    .iter()
+                    .map(|(p, _)| distances[p.0][p.1])
+                    .max()
+                    .unwrap_or(0))
+        };
+
+        let heap_to_set = |state: &State| -> Vec<(usize, usize)> {
+            state.robots.iter().map(|&(p, _)| p).collect()
+        };
+
+        let is_final =
+            |state: &State| -> bool { state.robots.iter().all(|(_, ch)| *ch == SHELTER) };
+
+        let mut heap: MinHeap<State> = MinHeap::default();
         let mut seen: HashSet<Vec<(usize, usize)>> = HashSet::default();
 
-        heap.push(State {
-            cost: 0,
-            value: p.into_iter().map(|v| (v, ROBOT)).collect(),
-        });
+        let initial = State {
+            moves: 0,
+            robots: p.into_iter().map(|v| (v, ROBOT)).collect(),
+        };
 
-        while let Some(State {
-            cost,
-            value: values,
-        }) = heap.pop()
-        {
-            if values.iter().all(|(_, ch)| *ch == SHELTER) {
-                return Some(cost);
+        heap.push(priority_heuristic(&initial), initial);
+
+        let mut best_moves = usize::MAX;
+        let mut best_priority = usize::MAX;
+
+        while let Some((priority, state)) = heap.pop() {
+            if is_final(&state) {
+                if state.moves < best_moves {
+                    best_moves = state.moves;
+                    best_priority = priority;
+                    dbg!(best_moves);
+                }
+                continue;
             }
 
-            seen.insert(heap_to_set(&values));
+            if (state.moves >= best_moves) || (priority >= best_priority) {
+                continue;
+            }
+
+            seen.insert(heap_to_set(&state));
 
             for d in DIRS {
-                let new_values = values
-                    .iter()
-                    .map(|&(p, c)| {
-                        self.add_point(p, d)
-                            .and_then(|(p1, c1)| (c1 != BLOCKED).then_some((p1, c1)))
-                            .unwrap_or((p, c))
-                    })
-                    .collect::<Vec<_>>();
+                let new_state = State {
+                    moves: state.moves + 1,
+                    robots: state
+                        .robots
+                        .iter()
+                        .map(|&(p, c)| {
+                            self.add_point(p, d)
+                                .and_then(|(p1, c1)| (c1 != BLOCKED).then_some((p1, c1)))
+                                .unwrap_or((p, c))
+                        })
+                        .collect(),
+                };
 
-                if values == new_values {
+                if state.robots == new_state.robots {
                     continue;
                 }
 
-                if !seen.contains(&heap_to_set(&new_values)) {
-                    heap.push(State {
-                        cost: cost + 1,
-                        value: new_values,
-                    })
+                if !seen.contains(&heap_to_set(&new_state)) {
+                    heap.push(priority_heuristic(&new_state), new_state);
                 }
             }
         }
 
-        None
+        (best_moves < usize::MAX).then_some(best_moves)
     }
 }
 
@@ -155,7 +214,7 @@ fn pt1(boards: &[Board]) -> usize {
     let mut cost_total = 1;
 
     for b in boards {
-        let robots = b.get_all_robots();
+        let robots = b.get_all(ROBOT);
 
         let mut cost_region = 0;
         for r in robots {
@@ -173,7 +232,7 @@ fn pt2(boards: &[Board]) -> usize {
     let mut cost_total = 1;
 
     for b in boards {
-        let robots = b.get_all_robots();
+        let robots = b.get_all(ROBOT);
         dbg!(cost_total);
 
         cost_total *= b

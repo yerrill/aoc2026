@@ -1,58 +1,61 @@
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-pub struct State<T> {
-    pub cost: usize,
+struct State<T> {
+    pub priority: usize,
     pub value: T,
 }
 
-impl<T: PartialEq> PartialEq for State<T> {
+impl<T> PartialEq for State<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.cost.eq(&other.cost) && self.value.eq(&other.value)
+        self.priority.eq(&other.priority)
     }
 }
 
-impl<T: Eq> Eq for State<T> {}
+impl<T> Eq for State<T> {}
 
-impl<T: Ord> PartialOrd for State<T> {
+impl<T> PartialOrd for State<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(
-            // self.cost
-            //     .cmp(&other.cost)
-            //     .then_with(|| self.value.cmp(&other.value)),
-            self.cmp(other),
-        )
+        Some(self.cmp(other))
     }
 }
 
-impl<T: Ord> Ord for State<T> {
+impl<T> Ord for State<T> {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.cost.cmp(&other.cost)
-        // .then_with(|| self.value.cmp(&other.value))
+        // Reversed ordering for MinHeap
+        other.priority.cmp(&self.priority)
     }
 }
 
-pub struct MinHeap<T: Ord>(BinaryHeap<Reverse<T>>);
+pub struct MinHeap<T>(BinaryHeap<State<T>>);
 
-impl<T: Ord> MinHeap<T> {
+impl<T> MinHeap<T> {
     pub fn new() -> Self {
         Self(BinaryHeap::new())
     }
 
-    pub fn push(&mut self, item: T) {
-        self.0.push(Reverse(item));
+    pub fn push(&mut self, priority: usize, value: T) {
+        self.0.push(State { priority, value });
     }
 
-    pub fn pop(&mut self) -> Option<T> {
-        self.0.pop().map(|Reverse(item)| item)
+    pub fn pop(&mut self) -> Option<(usize, T)> {
+        self.0
+            .pop()
+            .map(|State { priority, value }| (priority, value))
     }
 
-    pub fn peek(&self) -> Option<&T> {
-        self.0.peek().map(|Reverse(item)| item)
+    pub fn peek(&self) -> Option<(usize, &T)> {
+        self.0
+            .peek()
+            .map(|State { priority, value }| (*priority, value))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 }
 
-impl<T: Ord> Default for MinHeap<T> {
+impl<T> Default for MinHeap<T> {
     fn default() -> Self {
         Self::new()
     }
