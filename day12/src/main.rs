@@ -1,3 +1,6 @@
+mod grid;
+
+use grid::Dirs;
 use std::collections::HashMap;
 use std::fs::read_to_string;
 
@@ -8,13 +11,6 @@ const STARTING: char = 'T';
 const RECURSIONS: u8 = 8;
 const START: Dirs = Dirs::West;
 const END: Dirs = Dirs::East;
-
-enum Dirs {
-    West = 0,
-    North = 1,
-    East = 2,
-    South = 3,
-}
 
 struct MapSet {
     recursive: RecursiveMap,
@@ -74,39 +70,39 @@ impl MundaneMap {
         )
     }
 
-    fn dijkstra(&self, start: (usize, usize), end: (usize, usize)) -> usize {
-        todo!()
-    }
+    // fn dijkstra(&self, start: (usize, usize), end: (usize, usize)) -> usize {
+    //     todo!()
+    // }
 
-    fn exit_distances(&self) -> [((Dirs, Dirs), usize); 12] {
-        const POINT_PAIRS: [((usize, usize), (usize, usize)); 12] = {
-            const DOORS: [(usize, usize); 4] = [
-                (0, TILE_ENTRY),
-                (TILE_ENTRY, 0),
-                (SIZE - 1, TILE_ENTRY),
-                (TILE_ENTRY, SIZE - 1),
-            ];
-            [
-                (DOORS[0], DOORS[1]),
-                (DOORS[0], DOORS[2]),
-                (DOORS[0], DOORS[3]),
-                (DOORS[1], DOORS[0]),
-                (DOORS[1], DOORS[2]),
-                (DOORS[1], DOORS[3]),
-                (DOORS[2], DOORS[0]),
-                (DOORS[2], DOORS[1]),
-                (DOORS[2], DOORS[3]),
-                (DOORS[3], DOORS[0]),
-                (DOORS[3], DOORS[1]),
-                (DOORS[3], DOORS[2]),
-            ]
-        };
-
-        POINT_PAIRS
-            .iter()
-            .map(|&(p1, p2)| self.dijkstra(p1, p2))
-            .collect()
-    }
+    // fn exit_distances(&self) -> [((Dirs, Dirs), usize); 12] {
+    //     const POINT_PAIRS: [((usize, usize), (usize, usize)); 12] = {
+    //         const DOORS: [(usize, usize); 4] = [
+    //             (0, TILE_ENTRY),
+    //             (TILE_ENTRY, 0),
+    //             (SIZE - 1, TILE_ENTRY),
+    //             (TILE_ENTRY, SIZE - 1),
+    //         ];
+    //         [
+    //             (DOORS[0], DOORS[1]),
+    //             (DOORS[0], DOORS[2]),
+    //             (DOORS[0], DOORS[3]),
+    //             (DOORS[1], DOORS[0]),
+    //             (DOORS[1], DOORS[2]),
+    //             (DOORS[1], DOORS[3]),
+    //             (DOORS[2], DOORS[0]),
+    //             (DOORS[2], DOORS[1]),
+    //             (DOORS[2], DOORS[3]),
+    //             (DOORS[3], DOORS[0]),
+    //             (DOORS[3], DOORS[1]),
+    //             (DOORS[3], DOORS[2]),
+    //         ]
+    //     };
+    //
+    //     POINT_PAIRS
+    //         .iter()
+    //         .map(|&(p1, p2)| self.dijkstra(p1, p2))
+    //         .collect()
+    // }
 }
 
 fn main() {
